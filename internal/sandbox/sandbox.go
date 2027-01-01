@@ -31,6 +31,7 @@ type Project struct {
 	Path, Name    string
 	Agent         agent.Definition
 	Kit, Template string
+	Workload      string
 	ExtraKits     []string
 	AddACPKit     bool
 }
@@ -75,7 +76,19 @@ const maxSandboxNameLen = 63
 const hashBytes = 12
 
 func Name(a, path string) string {
-	sum := sha256.Sum256([]byte(path))
+	return stableName(a, path, path)
+}
+
+// StableName identifies a persistent sandbox by project, agent, and workload.
+func (p Project) StableName() string {
+	if p.Workload == "" {
+		return Name(p.Agent.Name, p.Path)
+	}
+	return stableName(p.Agent.Name, p.Path, p.Path+"\x00"+p.Workload)
+}
+
+func stableName(a, path, identity string) string {
+	sum := sha256.Sum256([]byte(identity))
 	return fmt.Sprintf("sbx-connect-%s-%s-%x", a, projectSlug(path, slugBudget(a)), sum[:hashBytes])
 }
 
@@ -198,17 +211,25 @@ func (m Manager) prepareOwned(ctx context.Context, p *Project) error {
 	if err != nil {
 		return err
 	}
-	if !contains(names, p.Name) {
+	existing := contains(names, p.Name)
+	if !existing {
 		_, _ = fmt.Fprintf(m.Runner.Stderr, "Creating %s for %s\n", p.Name, p.Path)
-		m.debugf("lifecycle create start name=%q kit=%q extra_kits=%d template=%q", p.Name, p.Kit, len(p.ExtraKits), p.Template)
-		args := []string{"create", "--name", p.Name, "--kit", p.Kit}
+		m.debugf("lifecycle create start name=%q kit=%q extra_kits=%d template=%q workload=%q", p.Name, p.Kit, len(p.ExtraKits), p.Template, p.Workload)
+		args := []string{"create", "--name", p.Name}
+		if p.Kit != "" {
+			args = append(args, "--kit", p.Kit)
+		}
 		for _, kit := range p.ExtraKits {
 			args = append(args, "--kit", kit)
 		}
 		if p.Template != "" {
 			args = append(args, "--template", p.Template)
 		}
-		args = append(args, p.Agent.Name, p.Path)
+		workload := p.Workload
+		if workload == "" {
+			workload = p.Agent.Name
+		}
+		args = append(args, workload, p.Path)
 		if err := m.Runner.Setup(ctx, args...); err != nil {
 			m.debugf("lifecycle create failed name=%q error=%v", p.Name, err)
 			return fmt.Errorf("sandbox creation failed: %w", err)
@@ -223,6 +244,9 @@ func (m Manager) prepareOwned(ctx context.Context, p *Project) error {
 	m.debugf("lifecycle launcher-check start name=%q binary=%q", p.Name, p.Agent.Binary)
 	status, err := m.checkLauncher(ctx, p, false)
 	if err == nil && status != "ready" {
+		if p.Workload != "" && existing {
+			return m.addACPKit(ctx, p)
+		}
 		err = fmt.Errorf("no executable %s-acp, acp, or %s", p.Agent.Name, p.Agent.Binary)
 	}
 	if err != nil {
@@ -282,16 +306,15 @@ func (m Manager) Run(ctx context.Context, p Project, args []string, mode Mode) e
 	default: // ModeReuse
 		p, err = m.Prepare(ctx, p)
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		// Preparation released its lock before starting the ACP stream.
+		_, _ = fmt.Fprintf(m.Runner.Stderr, "Connecting to %s\n", p.Name)
+		cmd := []string{"exec", "-i", "--workdir", p.Path, p.Name, p.Agent.Binary}
+		m.debugf("lifecycle acp start name=%q workdir=%q binary=%q", p.Name, p.Path, p.Agent.Binary)
+		err = m.Runner.Stream(ctx, append(cmd, args...)...)
+		m.debugf("lifecycle acp exit name=%q error=%v", p.Name, err)
 	}
-	// Prepare/discover returned and released their lock before starting the ACP stream.
-	_, _ = fmt.Fprintf(m.Runner.Stderr, "Connecting to %s\n", p.Name)
-	cmd := []string{"exec", "-i", "--workdir", p.Path, p.Name, p.Agent.Binary}
-	m.debugf("lifecycle acp start name=%q workdir=%q binary=%q", p.Name, p.Path, p.Agent.Binary)
-	err = m.Runner.Stream(ctx, append(cmd, args...)...)
-	m.debugf("lifecycle acp exit name=%q error=%v", p.Name, err)
-	if disposable {
+	if disposable && p.Name != "" {
 		_, _ = fmt.Fprintf(m.Runner.Stderr, "Removing %s after ACP session exit\n", p.Name)
 		// Editor shutdown cancels the session context. Use a bounded, uncanceled
 		// context so disposable sandboxes are still removed when the editor quits.

@@ -132,8 +132,9 @@ follow `--`.
 | --------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `--project PATH`      | Current directory; one local project root.                                                                           |
 | `--kit REF`           | Agent-specific published ACP kit release; used for new sandboxes or with `--add-acp-kit`.                            |
-| `--add-acp-kit`       | Add the ACP kit to a discovered running sandbox if its launcher is missing; recreates its container. Default: false. |
+| `--add-acp-kit`       | Add the ACP kit to a discovered running sandbox or an existing managed workload with a missing launcher. Recreates its container. Default is false. |
 | `--add-kit REF`       | Append an extra kit; repeat for multiple kits. Configured kits are also included.                                    |
+| `--workload REF`      | Use a custom workload kit or kit set. Add an ACP kit explicitly if the workload needs one. |
 | `--template TEMPLATE` | The `sbx` agent-specific default; custom templates affect new sandboxes only.                                        |
 
 `run` also accepts `--mode`, selecting how it provisions the sandbox it connects
@@ -151,6 +152,28 @@ logs on stderr.
 
 For exactly how `sbx-connect` picks, names, and locks sandboxes for reuse, see
 [How sandboxes are shared and reused](docs/reuse.md).
+
+### Packaged workloads
+
+If you published your agent and its kits as one Docker Sandboxes workload,
+pass its reference with `--workload` and select the ACP launcher profile
+with `codex` or `claude`:
+
+```sh
+sbx-connect run codex --workload docker/iam-agent-kit-codex:latest
+```
+
+In Zed, add `"--workload", "docker/iam-agent-kit-codex:latest"` to the
+Codex server's `args` array in `agent_servers`. The workload can provide
+`codex-acp` or `acp` on its PATH. You can also supply an ACP mixin with
+`--kit` or `agents.codex.acp_kit`. Configured extra kits and `--add-kit` still
+apply. Use `--template` for Docker Sandbox template images.
+
+Managed sandboxes are keyed by the project, ACP profile, and workload
+reference. Relative workload paths such as `./agent-kit` resolve from the
+invoking directory. Custom workload discovery only matches the corresponding managed
+sandbox. Changing the reference selects a separate sandbox. Use
+`--mode=ephemeral` to start fresh with the same reference.
 
 ## Troubleshooting
 

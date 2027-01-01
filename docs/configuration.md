@@ -27,7 +27,7 @@ Define extra kits in `~/.config/sbx-connect/config.json` (or
 ```
 
 `kits` applies to both agents; `agents.codex.kits` and `agents.claude.kits` add
-agent-specific kits. The matching ACP kit is always included first. For the
+agent-specific kits. The ACP kit, when selected, is included first. For the
 example above, create `./kits/project-tools` as a valid local mixin or replace it
 with a published kit reference. References can be OCI artifacts, Git URLs, local
 directories, or ZIPs supported by `sbx`. Prefer dated tags or digests when you
@@ -74,9 +74,9 @@ sbx-connect --config /path/to/kits.json install zed
 ## Changing kits on an existing sandbox
 
 Additional kit settings apply when creating a sandbox. With `--add-acp-kit`,
-the ACP kit also applies when a discovered running sandbox lacks its ACP
-launcher. Editing a config or changing flags does not replace an existing ACP
-launcher or update other kits.
+the ACP kit also applies when a discovered running sandbox or an existing
+managed workload lacks its ACP launcher. Editing a config or changing flags
+does not replace an existing ACP launcher or update other kits.
 Preserve needed sandbox-local data, remove that sandbox explicitly using its
 owning tool, then prepare it again to use the new kits.
 
@@ -112,6 +112,7 @@ When such a sandbox is running and discovered for the selected project,
 `prepare` and `run` report the missing launcher. Use `--add-acp-kit` to add the
 ACP kit through `sbx kit add`. Older sandboxes that predate kit-add support may
 be refused by `sbx`; failures stop the connection
-and report diagnostics. Stopped managed sandboxes still require their launcher
-to be present. Preserve needed sandbox-local data before explicitly removing
+and report diagnostics. For a stopped sandbox provisioned with `--workload`,
+`--add-acp-kit` can install its missing launcher after restarting the sandbox.
+Preserve needed sandbox-local data before explicitly removing
 and recreating a sandbox that cannot accept the kit.

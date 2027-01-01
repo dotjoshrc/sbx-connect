@@ -177,6 +177,97 @@ func TestProvisionReuseStoppedAndKits(t *testing.T) {
 	}
 }
 
+func TestPackagedWorkload(t *testing.T) {
+	f := newFixture(t)
+	const workload = "docker/iam-agent-kit-codex:latest"
+	out, diag, code := f.run(t, nil, "prepare", "codex")
+	if code != 0 {
+		t.Fatal(diag)
+	}
+	builtin := strings.TrimSpace(string(out))
+	out, diag, code = f.run(t, nil, "prepare", "codex", "--workload", workload)
+	name := strings.TrimSpace(string(out))
+	if code != 0 || name == builtin || !sandbox.Owned(name) {
+		t.Fatalf("prepare workload: %d %q %s", code, out, diag)
+	}
+	var create []string
+	for _, call := range f.calls(t) {
+		if call[0] == "create" && call[2] == name {
+			create = call
+		}
+	}
+	if want := []string{"create", "--name", name, workload, f.project}; !reflect.DeepEqual(create, want) {
+		t.Fatalf("create got %q want %q", create, want)
+	}
+
+	out, diag, code = f.run(t, []byte("ACP input"), "run", "codex", "--workload", workload, "--mode=auto")
+	if code != 0 || string(out) != "ACP input" || !strings.Contains(diag, "Connecting to "+name+"\n") || count(f.calls(t), "create") != 2 {
+		t.Fatalf("reuse workload: %d %q %s", code, out, diag)
+	}
+
+	out, diag, code = f.run(t, nil, "prepare", "codex", "--workload", "docker/iam-agent-kit-codex:v2")
+	if code != 0 || strings.TrimSpace(string(out)) == name || count(f.calls(t), "create") != 3 {
+		t.Fatalf("prepare another tag: %d %q %s", code, out, diag)
+	}
+}
+
+func TestRelativeWorkloadPaths(t *testing.T) {
+	f := newFixture(t)
+	project := f.project
+	names := make(map[string]bool)
+	for range 2 {
+		invocation := f
+		invocation.project = t.TempDir()
+		invocation.env = append(append([]string(nil), f.env...), "PWD="+invocation.project)
+		workload := filepath.Join(invocation.project, "agent-kit")
+		if err := os.Mkdir(workload, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, diag, code := invocation.run(t, nil, "prepare", "codex", "--project", project, "--workload", "./agent-kit")
+		name := strings.TrimSpace(string(out))
+		if code != 0 || !sandbox.Owned(name) || names[name] {
+			t.Fatalf("prepare local workload: %d %q %s", code, out, diag)
+		}
+		names[name] = true
+		out, diag, code = invocation.run(t, nil, "prepare", "codex", "--project", project, "--workload", workload)
+		if code != 0 || strings.TrimSpace(string(out)) != name {
+			t.Fatalf("prepare absolute workload path: %d %q %s", code, out, diag)
+		}
+	}
+	if got := count(f.calls(t), "create"); got != 2 {
+		t.Fatalf("created %d sandboxes, want 2", got)
+	}
+}
+
+func TestAddACPKitToStoppedWorkload(t *testing.T) {
+	f := newFixture(t)
+	const workload = "docker/iam-agent-kit-codex:latest"
+	failed := f
+	failed.env = append(append([]string(nil), f.env...), "FAKE_NO_BINARY=1")
+	_, diag, code := failed.run(t, nil, "prepare", "codex", "--workload", workload)
+	if code == 0 || !strings.Contains(diag, "no executable") {
+		t.Fatalf("prepare without launcher: %d %s", code, diag)
+	}
+	out, diag, code := f.run(t, nil, "list")
+	name := strings.TrimSpace(string(out))
+	if code != 0 || !sandbox.Owned(name) {
+		t.Fatalf("list: %d %q %s", code, out, diag)
+	}
+	if _, diag, code := f.run(t, nil, "stop", name); code != 0 {
+		t.Fatal(diag)
+	}
+	const kit = "docker.io/sbx/codex-acp:2.5.0"
+	out, diag, code = f.run(t, nil, "prepare", "codex", "--workload", workload, "--kit", kit, "--add-acp-kit")
+	if code != 0 || strings.TrimSpace(string(out)) != name {
+		t.Fatalf("repair workload: %d %q %s", code, out, diag)
+	}
+	calls := f.calls(t)
+	if count(calls, "create") != 1 || count(calls, "rm") != 0 ||
+		read(t, filepath.Join(f.state, "sandboxes", name, "kit")) != kit {
+		t.Fatalf("expected kit installation in the original sandbox: %q", calls)
+	}
+}
+
 func TestEphemeralCreatesAndRemovesSandbox(t *testing.T) {
 	f := newFixture(t)
 	persistent := sandbox.Name("codex", f.project)
@@ -228,6 +319,19 @@ func TestEphemeralRetriesRemoval(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.state, "sandboxes", created)); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestAutoRemovesDisposableWorkloadWhenLauncherCheckFails(t *testing.T) {
+	f := newFixture(t)
+	f.env = append(f.env, "FAKE_NO_BINARY=1")
+	_, diag, code := f.run(t, nil, "run", "codex", "--workload", "docker/iam-agent-kit-codex:latest", "--mode=auto")
+	if code == 0 || !strings.Contains(diag, "cannot verify ACP kit launcher") {
+		t.Fatalf("exit %d: %s", code, diag)
+	}
+	calls := f.calls(t)
+	if count(calls, "create") != 1 || count(calls, "rm") != 1 {
+		t.Fatalf("expected the failed sandbox to be removed: %q", calls)
 	}
 }
 

@@ -70,11 +70,11 @@ func provisionFlags() []cli.Flag {
 		projectFlag(),
 		&cli.StringFlag{
 			Name:  "kit",
-			Usage: "ACP kit reference for new sandboxes or --add-acp-kit (defaults to the agent's published kit)",
+			Usage: "ACP kit reference for new sandboxes or --add-acp-kit (custom workloads skip the default on creation)",
 		},
 		&cli.BoolFlag{
 			Name:  "add-acp-kit",
-			Usage: "add the ACP kit to a discovered sandbox if its launcher is missing (recreates its container)",
+			Usage: "add the ACP kit to a discovered sandbox or managed workload if its launcher is missing (recreates its container)",
 		},
 		&cli.StringSliceFlag{
 			Name:  "add-kit",
@@ -83,6 +83,10 @@ func provisionFlags() []cli.Flag {
 		&cli.StringFlag{
 			Name:  "template",
 			Usage: "Docker Sandbox template (new sandboxes only)",
+		},
+		&cli.StringFlag{
+			Name:  "workload",
+			Usage: "Docker Sandbox workload kit or kit set reference",
 		},
 	}
 }
@@ -99,7 +103,24 @@ func (a App) provision(run bool) cli.ActionFunc {
 
 		ag, err := agent.Lookup(c.Args().First())
 		if err != nil {
+			if strings.ContainsAny(c.Args().First(), "/:@") {
+				return fmt.Errorf("%w; pass a workload reference with --workload", err)
+			}
 			return err
+		}
+
+		workload := c.String("workload")
+		if c.IsSet("workload") && (strings.TrimSpace(workload) == "" || strings.HasPrefix(workload, "-") || strings.ContainsAny(workload, "\x00\r\n")) {
+			return fmt.Errorf("invalid workload reference %q", workload)
+		}
+		if workload != "" && c.String("template") != "" {
+			return fmt.Errorf("--workload and --template cannot be combined")
+		}
+		if workload == "." || workload == ".." || strings.HasPrefix(workload, "./") || strings.HasPrefix(workload, "../") {
+			workload, err = filepath.Abs(workload)
+			if err != nil {
+				return fmt.Errorf("resolve workload path: %w", err)
+			}
 		}
 
 		path, err := sandbox.AbsoluteProject(c.String("project"))
@@ -111,28 +132,36 @@ func (a App) provision(run bool) cli.ActionFunc {
 			return err
 		}
 		kit := opts.ACPKit
-		if kit == "" {
+		if kit == "" && workload == "" {
 			kit = ag.Kit
 		}
 		if c.IsSet("kit") {
 			kit = c.String("kit")
 		}
-		kits := append([]string{kit}, opts.Kits...)
+		var kits []string
+		if kit != "" || c.IsSet("kit") {
+			kits = append(kits, kit)
+		}
+		kits = append(kits, opts.Kits...)
 		kits = append(kits, c.StringSlice("add-kit")...)
 		if err := config.Validate(kits); err != nil {
 			return err
 		}
 		kits = config.Unique(kits)
+		if kit != "" {
+			kits = kits[1:]
+		}
 
 		p := sandbox.Project{
 			Path:      path,
-			Name:      sandbox.Name(ag.Name, path),
 			Agent:     ag,
 			Kit:       kit,
-			ExtraKits: kits[1:],
+			ExtraKits: kits,
 			Template:  c.String("template"),
+			Workload:  workload,
 			AddACPKit: c.Bool("add-acp-kit"),
 		}
+		p.Name = p.StableName()
 		mode := sandbox.ModeReuse
 		if run {
 			if mode, err = parseMode(c.String("mode")); err != nil {

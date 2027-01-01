@@ -23,10 +23,14 @@ func must(err error) {
 }
 func write(p, s string) { must(os.WriteFile(p, []byte(s), 0600)) }
 func launcher(agent string) string {
-	if agent == "claude" {
+	switch agent {
+	case "claude":
 		return "claude-agent-acp"
+	case "codex":
+		return "codex-acp"
+	default:
+		return "acp"
 	}
-	return agent + "-acp"
 }
 
 func main() {
@@ -122,9 +126,6 @@ func main() {
 		if _, err := os.Stat(filepath.Join(sandboxes, name)); err == nil {
 			panic("duplicate create")
 		}
-		if args[3] != "--kit" || args[4] == "" {
-			panic("missing kit")
-		}
 		i := 3
 		var kits []string
 		for args[i] == "--kit" {
@@ -134,8 +135,26 @@ func main() {
 		if args[i] == "--template" {
 			i += 2
 		}
-		if len(args) != i+2 || (args[i] != "codex" && args[i] != "claude") {
-			panic("expected agent and project")
+		if len(args) != i+2 {
+			panic("expected workload and project")
+		}
+		agentName := args[i]
+		switch {
+		case agentName == "codex" || agentName == "claude":
+			if len(kits) == 0 || kits[0] == "" {
+				panic("missing kit")
+			}
+		case strings.HasPrefix(agentName, "docker/iam-agent-kit-codex:"):
+			agentName = "iam-agent-kit-codex"
+		case filepath.IsAbs(agentName) && filepath.Base(agentName) == "agent-kit":
+			info, err := os.Stat(agentName)
+			must(err)
+			if !info.IsDir() {
+				panic("expected local workload directory")
+			}
+			agentName = "agent-kit"
+		default:
+			panic("unexpected workload")
 		}
 		if os.Getenv("FAKE_CREATE_FAIL") != "" {
 			fmt.Fprintln(os.Stderr, "kit provisioning failed")
@@ -149,14 +168,16 @@ func main() {
 		if os.Getenv("FAKE_NO_BINARY") == "" {
 			exe, err := os.Executable()
 			must(err)
-			must(os.Symlink(exe, filepath.Join(bin, launcher(args[i]))))
+			must(os.Symlink(exe, filepath.Join(bin, launcher(agentName))))
 		}
-		write(filepath.Join(sandboxes, name, "kit"), args[4])
+		if len(kits) > 0 {
+			write(filepath.Join(sandboxes, name, "kit"), kits[0])
+		}
 		kitJSON, err := json.Marshal(kits)
 		must(err)
 		write(filepath.Join(sandboxes, name, "kits"), string(kitJSON))
 		write(filepath.Join(sandboxes, name, "status"), "running")
-		write(filepath.Join(sandboxes, name, "agent"), args[i])
+		write(filepath.Join(sandboxes, name, "agent"), agentName)
 		workspaces, err := json.Marshal([]string{args[i+1]})
 		must(err)
 		write(filepath.Join(sandboxes, name, "workspaces"), string(workspaces))
@@ -201,6 +222,7 @@ func main() {
 		command := append([]string(nil), args[i+3:]...)
 		// Keep command lookup inside the fake guest, independent of host adapters.
 		must(os.Setenv("PATH", filepath.Join(sandboxes, name, "usr/local/bin")+":/usr/bin:/bin"))
+		must(os.Unsetenv("BASH_ENV"))
 		if command[0] == "bash" {
 			if len(command) != 8 || command[1] != "-c" || command[3] != "--" || args[1] == "-i" {
 				panic("expected non-interactive launcher check")

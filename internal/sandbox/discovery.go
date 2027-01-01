@@ -93,14 +93,22 @@ type candidate struct {
 func candidates(entries []sandboxEntry, p Project) []candidate {
 	var result []candidate
 	for _, entry := range entries {
-		if entry.Agent != p.Agent.Name || entry.Status != "running" || entry.WorkspaceMissing || entry.MountPolicyDenied || entry.GuestUnresponsive {
+		if entry.Status != "running" || entry.WorkspaceMissing || entry.MountPolicyDenied || entry.GuestUnresponsive {
+			continue
+		}
+		// The listing reports the workload's agent name without its reference or tag.
+		if p.Workload != "" {
+			if entry.Name != p.Name {
+				continue
+			}
+		} else if entry.Agent != p.Agent.Name {
 			continue
 		}
 		mount := coveringMount(entry.Workspaces, p.Path)
 		if mount == "" {
 			continue
 		}
-		if Owned(entry.Name) {
+		if p.Workload == "" && Owned(entry.Name) {
 			// Stable names are derived from a workspace path. Other owned names
 			// are disposable runs, which their owner may remove at any moment.
 			stable := false
@@ -150,27 +158,39 @@ func (m Manager) prepareCandidate(ctx context.Context, p *Project, name string) 
 		p.Agent.Binary = selected.Agent.Binary
 		return true, nil
 	case "needs-kit":
-		if !p.AddACPKit {
-			return false, fmt.Errorf("sandbox %s is missing ACP launcher (%s-acp or acp on PATH, or %s); rerun with --add-acp-kit to install the ACP kit in this sandbox", name, p.Agent.Name, p.Agent.Binary)
+		if err := m.addACPKit(ctx, &selected); err != nil {
+			return false, err
 		}
-		_, _ = fmt.Fprintf(m.Runner.Stderr, "Adding ACP kit %s to existing sandbox %s (container recreation may interrupt running processes)\n", p.Kit, name)
-		m.debugf("lifecycle reuse-kit start name=%q kit=%q", name, p.Kit)
-		if err := m.Runner.Setup(ctx, "kit", "add", name, p.Kit); err != nil {
-			return false, fmt.Errorf("cannot add ACP kit to existing sandbox %s; check sbx kit add support and diagnostics: %w", name, err)
-		}
-		status, err := m.checkLauncher(ctx, &selected, false)
-		if err == nil && status != "ready" {
-			err = fmt.Errorf("no executable %s-acp, acp, or %s", p.Agent.Name, p.Agent.Binary)
-		}
-		if err != nil {
-			return false, fmt.Errorf("ACP kit added to %s but launcher %s is unavailable: %w", name, p.Agent.Binary, err)
-		}
-		m.debugf("lifecycle reuse-kit done name=%q", name)
 		p.Agent.Binary = selected.Agent.Binary
 		return true, nil
 	default:
 		return false, fmt.Errorf("cannot verify reuse of sandbox %s: unexpected launcher check response", name)
 	}
+}
+
+// addACPKit installs and verifies the adapter if requested. The caller holds the sandbox lock.
+func (m Manager) addACPKit(ctx context.Context, p *Project) error {
+	if !p.AddACPKit {
+		return fmt.Errorf("sandbox %s is missing ACP launcher (%s-acp or acp on PATH, or %s); rerun with --add-acp-kit to install the ACP kit in this sandbox", p.Name, p.Agent.Name, p.Agent.Binary)
+	}
+	kit := p.Kit
+	if kit == "" {
+		kit = p.Agent.Kit
+	}
+	_, _ = fmt.Fprintf(m.Runner.Stderr, "Adding ACP kit %s to existing sandbox %s (container recreation may interrupt running processes)\n", kit, p.Name)
+	m.debugf("lifecycle reuse-kit start name=%q kit=%q", p.Name, kit)
+	if err := m.Runner.Setup(ctx, "kit", "add", p.Name, kit); err != nil {
+		return fmt.Errorf("cannot add ACP kit to existing sandbox %s; check sbx kit add support and diagnostics: %w", p.Name, err)
+	}
+	status, err := m.checkLauncher(ctx, p, false)
+	if err == nil && status != "ready" {
+		err = fmt.Errorf("no executable %s-acp, acp, or %s", p.Agent.Name, p.Agent.Binary)
+	}
+	if err != nil {
+		return fmt.Errorf("ACP kit added to %s but launcher %s is unavailable: %w", p.Name, p.Agent.Binary, err)
+	}
+	m.debugf("lifecycle reuse-kit done name=%q", p.Name)
+	return nil
 }
 
 func (m Manager) discover(ctx context.Context, p Project) (Project, bool, error) {
